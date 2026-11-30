@@ -8,6 +8,8 @@
 # SOURCE is a path or URL to openapi.yaml. Default: the API repo's main branch,
 # which is what production runs (main deploys on merge). Writes
 # Packages/SubstratalKit/Sources/SubstratalAPI/openapi.yaml.
+# The API repo is private: set GH_TOKEN (or GITHUB_TOKEN) to a token that can
+# read it, or curl gets a 404.
 # Prints the spec's info.version. Exits 0 with "unchanged" when nothing moved,
 # so the scheduled workflow can decide whether to open a pull request.
 set -euo pipefail
@@ -19,7 +21,10 @@ APP_COPY="$ROOT/Packages/SubstratalKit/Sources/SubstratalAPI/openapi.yaml"
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
 if [[ "$SOURCE" =~ ^https?:// ]]; then
-  curl -fsSL "$SOURCE" -o "$tmp"
+  token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+  auth=()
+  [[ -n "$token" && "$SOURCE" == https://raw.githubusercontent.com/* ]] && auth=(-H "Authorization: Bearer $token")
+  curl -fsSL "${auth[@]+"${auth[@]}"}" "$SOURCE" -o "$tmp"
 else
   cp "$SOURCE" "$tmp"
 fi
