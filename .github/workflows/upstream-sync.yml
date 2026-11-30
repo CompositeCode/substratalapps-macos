@@ -40,7 +40,14 @@ jobs:
 
       - name: Pull the API spec and the screen catalog
         id: sync
+        env:
+          # The API repo is private; the default GITHUB_TOKEN can't read it.
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
         run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::SYNC_TOKEN is not set. Add a fine-grained token with Contents: read on CompositeCode/substratalapps.com (and Contents + Pull requests: write on this repo)."
+            exit 1
+          fi
           api=$(scripts/sync-openapi.sh)
           ruby scripts/import-screens.rb https://specs.substratalapps.com/spec/
           echo "api=$api" >> "$GITHUB_OUTPUT"
