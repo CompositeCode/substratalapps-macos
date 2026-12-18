@@ -18,6 +18,11 @@ public struct BillingService: Sendable {
     public struct Versioned<Value: Sendable>: Sendable {
         public let value: Value
         public let etag: String?
+
+        public init(value: Value, etag: String?) {
+            self.value = value
+            self.etag = etag
+        }
     }
 
     /// One person-initiated checkout: create it once per tap, and pass the same
@@ -221,8 +226,8 @@ public struct BillingPrice: Equatable, Sendable {
 
     /// A subscription's own price, when it carries one.
     public init?(_ subscription: Components.Schemas.Subscription) {
-        guard let amount = subscription.unitAmount else { return nil }
-        self.init(interval: subscription.interval ?? .month, unitAmount: amount, currency: subscription.currency?.rawValue ?? "usd")
+        guard let amount = subscription.unitAmount, let interval = subscription.interval else { return nil }
+        self.init(interval: interval, unitAmount: amount, currency: subscription.currency?.rawValue ?? "usd")
     }
 
     /// Shown when `GET /billing/prices` fails: today's prices (COPY-AND-STATES).

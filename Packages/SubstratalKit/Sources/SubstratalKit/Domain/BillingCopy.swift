@@ -1,7 +1,8 @@
 import Foundation
 import SubstratalAPI
 
-/// Plan & Billing strings, verbatim from COPY-AND-STATES. In the package rather
+/// Plan & Billing strings, verbatim from COPY-AND-STATES, except the two
+/// fallbacks marked below, which the spec doesn't cover. In the package rather
 /// than a view because every billing screen (BIL-01..04, ACC-08, USR-03) shares them.
 public enum BillingCopy {
     public typealias DateFormat = @Sendable (Date) -> String
@@ -58,7 +59,7 @@ public enum BillingCopy {
 
     /// The message for a billing error, or nil when the code isn't billing's and
     /// the screen should fall back to its usual handling. `name` fills
-    /// `member_override_not_a_member`.
+    /// `member_override_not_a_member` (without one: "Someone you chose", not in the spec).
     public static func message(for problem: APIProblem, name: String? = nil) -> String? {
         switch problem.code {
         case "subscription_exists": "You already have a subscription."
@@ -69,7 +70,7 @@ public enum BillingCopy {
         case "test_mode_billing_unavailable": "Billing isn't available in test mode here."
         case "billing_unavailable":
             problem.retryAfter.map { "Billing is temporarily unavailable. Try again in \($0)s." }
-                ?? "Billing is temporarily unavailable. Try again shortly."
+                ?? "Billing is temporarily unavailable. Try again shortly." // no Retry-After: not in the spec
         case "version_conflict": "This changed since you opened it."
         default: nil
         }

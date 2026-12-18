@@ -35,6 +35,10 @@ grep -q '^openapi: 3' "$tmp" || { echo "sync-openapi: $SOURCE is not an OpenAPI 
 # ("Schema "null" is not supported"), dropping fields like UserSubscription.subscription.
 # Those properties are optional, so a plain `$ref: X` decodes a JSON null to nil just the
 # same. The API keeps the oneOf form because its contract tests validate the null.
+# Only safe for optional properties: a rewritten property that's `required`, an
+# array item, or a request field where null means "clear" would change meaning,
+# so the rewritten lines are listed for the sync PR's reviewer.
+perl -ne 'print STDERR "sync-openapi: nullable \$ref → \$ref: $_" if /oneOf: \[ ?\{ ?\$ref: "[^"]+" ?\}, ?\{ ?type: "?null"? ?\} ?\]/' "$tmp"
 perl -pi -e 's/oneOf: \[ ?\{ ?(\$ref: "[^"]+") ?\}, ?\{ ?type: "?null"? ?\} ?\]/$1/g' "$tmp"
 version="$(awk '/^info:/{f=1} f && /^  version:/{gsub(/"/,"",$2); print $2; exit}' "$tmp")"
 

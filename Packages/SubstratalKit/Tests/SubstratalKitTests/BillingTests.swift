@@ -76,6 +76,16 @@ struct BillingTests {
         #expect(own(status).canUpgrade == (replaceable.contains(status) || !status.coversUser))
     }
 
+    @Test("Covered by an organization: upgrade only when the own subscription is replaceable", arguments: Status.allCases)
+    func canUpgradeWhileOrgCovered(_ status: Status) {
+        let covered = BillingService.UserSubscription(
+            plan: .standard,
+            planSources: [.init(_type: .organization, id: "org_1")],
+            subscription: .init(status: status)
+        )
+        #expect(covered.canUpgrade == [.incomplete, .incompleteExpired, .canceled, .unpaid].contains(status))
+    }
+
     @Test("Manage billing once a checkout completed", arguments: Status.allCases)
     func canManageBilling(_ status: Status) {
         #expect(own(status).canManageBilling == (status != .incomplete))
@@ -121,6 +131,7 @@ struct BillingTests {
         #expect(BillingPrice(.init(plan: .standard, interval: .year, unitAmount: 7699, currency: .usd)) == year)
         #expect(BillingPrice(BillingService.Subscription(interval: .month, unitAmount: 699, currency: .usd)) == month)
         #expect(BillingPrice(BillingService.Subscription()) == nil)
+        #expect(BillingPrice(BillingService.Subscription(unitAmount: 7699)) == nil)
     }
 
     @Test("Yearly saving is 12 × monthly − yearly")
@@ -177,6 +188,7 @@ struct BillingTests {
         #expect(message("member_override_not_a_member", name: "Ada") == "Ada isn't an active member of this organization.")
         #expect(message("test_mode_billing_unavailable") == "Billing isn't available in test mode here.")
         #expect(message("billing_unavailable", retryAfter: 30) == "Billing is temporarily unavailable. Try again in 30s.")
+        #expect(message("billing_unavailable") == "Billing is temporarily unavailable. Try again shortly.")
         #expect(message("version_conflict") == "This changed since you opened it.")
         #expect(message("forbidden") == nil)
     }
