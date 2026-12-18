@@ -33,6 +33,7 @@ final class AppModel {
         let auth: AuthService
         let capabilities: CapabilitiesLoader
         let directory: DirectoryService
+        let billing: BillingService
         let versionMonitor: APIVersionMonitor
     }
 
@@ -77,6 +78,7 @@ final class AppModel {
             auth: auth,
             capabilities: CapabilitiesLoader(client: client),
             directory: DirectoryService(client: client),
+            billing: BillingService(client: client),
             versionMonitor: monitor
         )
     }
