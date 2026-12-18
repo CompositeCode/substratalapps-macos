@@ -30,6 +30,12 @@ else
 fi
 
 grep -q '^openapi: 3' "$tmp" || { echo "sync-openapi: $SOURCE is not an OpenAPI 3 document" >&2; exit 1; }
+
+# swift-openapi-generator skips any property written `oneOf: [ { $ref: X }, { type: "null" } ]`
+# ("Schema "null" is not supported"), dropping fields like UserSubscription.subscription.
+# Those properties are optional, so a plain `$ref: X` decodes a JSON null to nil just the
+# same. The API keeps the oneOf form because its contract tests validate the null.
+perl -pi -e 's/oneOf: \[ ?\{ ?(\$ref: "[^"]+") ?\}, ?\{ ?type: "?null"? ?\} ?\]/$1/g' "$tmp"
 version="$(awk '/^info:/{f=1} f && /^  version:/{gsub(/"/,"",$2); print $2; exit}' "$tmp")"
 
 mkdir -p "$(dirname "$APP_COPY")"

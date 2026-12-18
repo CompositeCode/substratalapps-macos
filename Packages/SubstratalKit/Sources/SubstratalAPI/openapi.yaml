@@ -4940,7 +4940,7 @@ components:
         starts_at: { type: string, format: date-time }
         ends_at: { type: [string, "null"], format: date-time }
         disabled_reason: { type: [string, "null"] }
-        member_scope: { oneOf: [ { $ref: "#/components/schemas/EntitlementMemberScope" }, { type: "null" } ] }
+        member_scope: { $ref: "#/components/schemas/EntitlementMemberScope" }
         member_overrides: { type: [array, "null"], items: { type: string } }
         included_member_count: { type: integer, readOnly: true }
         granted_via: { $ref: "#/components/schemas/EntitlementGrantedVia" }
@@ -5009,7 +5009,7 @@ components:
         role_id: { type: string }
         application_id: { type: [string, "null"] }
         assigned_at: { type: [string, "null"], format: date-time }
-        assigned_by: { oneOf: [ { $ref: "#/components/schemas/Actor" }, { type: "null" } ] }
+        assigned_by: { $ref: "#/components/schemas/Actor" }
         implicit: { type: boolean }
         mfa_enrollment_required: { type: boolean, description: "On POST /users/{id}/roles/{roleId} only: the User is now staff but has no MFA (neither TOTP nor a passkey), so their platform Roles take effect once they enroll (Auth → Staff MFA)." }
 
@@ -5147,7 +5147,7 @@ components:
         from_tier: { $ref: "#/components/schemas/TenantTier" }
         from_region: { $ref: "#/components/schemas/Region" }
         requested_tier: { $ref: "#/components/schemas/TenantTier" }
-        requested_region: { oneOf: [ { $ref: "#/components/schemas/Region" }, { type: "null" } ] }
+        requested_region: { $ref: "#/components/schemas/Region" }
         status: { $ref: "#/components/schemas/TenantTierChangeRequestStatus" }
         reason: { type: string }
         notes: { type: [string, "null"] }
@@ -5188,7 +5188,7 @@ components:
         current_period_start: { type: [string, "null"], format: date-time }
         current_period_end: { type: [string, "null"], format: date-time }
         cancel_at_period_end: { type: boolean }
-        member_scope: { oneOf: [ { $ref: "#/components/schemas/EntitlementMemberScope" }, { type: "null" } ], description: "Organization subscriptions only." }
+        member_scope: { $ref: "#/components/schemas/EntitlementMemberScope", description: "Organization subscriptions only." }
         member_overrides: { type: [array, "null"], items: { type: string } }
         quantity:
           type: object
@@ -5225,14 +5225,14 @@ components:
         user_id: { type: string }
         plan: { $ref: "#/components/schemas/Plan" }
         plan_sources: { type: array, items: { $ref: "#/components/schemas/PlanSource" } }
-        subscription: { oneOf: [ { $ref: "#/components/schemas/Subscription" }, { type: "null" } ], description: "The User's own individual subscription, if they've ever started one." }
+        subscription: { $ref: "#/components/schemas/Subscription", description: "The User's own individual subscription, if they've ever started one." }
 
     OrganizationSubscription:
       type: object
       properties:
         organization_id: { type: string }
         plan: { $ref: "#/components/schemas/Plan" }
-        subscription: { oneOf: [ { $ref: "#/components/schemas/Subscription" }, { type: "null" } ] }
+        subscription: { $ref: "#/components/schemas/Subscription" }
 
     BillingInterval: { type: string, enum: [month, year] }
 
