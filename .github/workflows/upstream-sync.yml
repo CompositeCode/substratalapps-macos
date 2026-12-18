@@ -84,8 +84,11 @@ jobs:
           Merging notifies the Hub help center (docs-dispatch.yml), which rebuilds.
           EOF
           )
-          if gh pr view "$branch" >/dev/null 2>&1; then
-            gh pr edit "$branch" --body "$body"
+          # Only an open PR: gh pr view also finds the last merged one, and
+          # editing that would leave the new sync without a pull request.
+          open=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number')
+          if [ -n "$open" ]; then
+            gh pr edit "$open" --body "$body"
           else
             gh pr create --head "$branch" --base main --title "Sync Platform API spec and screen catalog" --body "$body"
           fi
