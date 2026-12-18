@@ -21,4 +21,4 @@ Every release of Substratal Hub for macOS. The Hub help center's What's new page
 
 ### Platform API
 
-- Built against API spec `1.0.0-draft.9` (API v1.8.0), version header `Substratal-Version: 1`. Paths have no `/v1` prefix.
+- Built against API spec `1.0.0-draft.38`, version header `Substratal-Version: 1`. Paths have no `/v1` prefix.
