@@ -45,7 +45,7 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_ENTITLEMENTS: App/Resources/SubstratalHub.entitlements
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
-        INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 Adron Hall / Composite Code. MIT License."
+        INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 Substratal Apps LLC. MIT License."
         GENERATE_INFOPLIST_FILE: YES
     info:
       path: App/Resources/Info.plist
