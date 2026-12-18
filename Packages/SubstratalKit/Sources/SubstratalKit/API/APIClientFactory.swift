@@ -21,6 +21,7 @@ public enum APIClientFactory {
                 VersionMiddleware(monitor: versionMonitor),
                 UserAgentMiddleware(appVersion: appVersion),
                 IdempotencyMiddleware(),
+                IfMatchMiddleware(),
                 AuthMiddleware(token: token),
             ]
         )

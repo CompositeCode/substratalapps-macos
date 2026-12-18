@@ -10,6 +10,27 @@ extension HTTPField.Name {
     static let requestID = HTTPField.Name("X-Request-Id")!
 }
 
+/// Sends `If-Match` exactly as the ETag arrived. The generated client
+/// percent-encodes header parameters, turning `W/"7"` into `W%2F%227%22`,
+/// which never matches and makes every conditional write a 409 version_conflict.
+public struct IfMatchMiddleware: ClientMiddleware {
+    public init() {}
+
+    public func intercept(
+        _ request: HTTPRequest,
+        body: HTTPBody?,
+        baseURL: URL,
+        operationID: String,
+        next: @Sendable (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        var request = request
+        if let value = request.headerFields[.ifMatch], let decoded = value.removingPercentEncoding {
+            request.headerFields[.ifMatch] = decoded
+        }
+        return try await next(request, body, baseURL)
+    }
+}
+
 /// Stamps `Substratal-Version` on **every** request, including auth calls and the
 /// exempt ones (harmless there), and reads the version signals off every response.
 ///
