@@ -14,6 +14,10 @@ Every release of Substratal Hub for macOS. The Hub help center's What's new page
 - Help menu: the Substratal Hub help center (shared by every Hub app), help for the current screen, the macOS guide, keyboard shortcuts, troubleshooting, FAQ, what's new, and the Platform API reference and versioning.
 - Update notices: a banner when this version of the app is deprecated by the API, and a stop with "Update required" when the API no longer supports it.
 
+### Changed
+
+- The About window and `LICENSE` name Substratal Apps LLC as the copyright holder.
+
 ### Build and release
 
 - `scripts/run-local.sh`: build and launch the app for testing, against the production API or a local devserver.
