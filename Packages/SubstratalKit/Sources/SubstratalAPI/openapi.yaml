@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Substratal Apps — Platform API
-  version: "1.0.0-draft.38"
+  version: "1.0.0-draft.43"
   summary: >-
     User accounts, auth, roles, per-app entitlements (the on/off access
     switch), profiles, settings, organizations, tenancy, subscription billing,
@@ -173,7 +173,8 @@ paths:
       description: >-
         Send the mfa_token and exactly one of code (TOTP), recovery_code, or
         passkey (an assertion for options from POST /auth/mfa/passkey-options).
-        A passkey sign-in adds hwk to the session's amr.
+        A passkey sign-in adds hwk to the session's amr. 429 too_many_attempts
+        after 5 failures for the account in 15 minutes, across challenges.
       security: []
       x-substratal-phase: mvp
       requestBody:
@@ -446,6 +447,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OAuthError" }
+        "401":
+          description: invalid_client (unknown client_id), in the OAuth error shape
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OAuthError" }
 
   /auth/email/verify:
     post:
@@ -609,6 +615,9 @@ paths:
         - $ref: "#/components/parameters/ApiVersion"
       tags: [Auth]
       summary: Change password given the current one (self only)
+      description: >-
+        401 invalid_credentials on a wrong current password; 429
+        too_many_attempts after 5 wrong ones in 15 minutes.
       x-substratal-phase: mvp
       requestBody:
         required: true
@@ -625,6 +634,7 @@ paths:
         "204": { description: Changed; other sessions revoked }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "422": { $ref: "#/components/responses/Unprocessable" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /users/{id}/mfa/totp:
     parameters:
@@ -637,7 +647,9 @@ paths:
       summary: Begin TOTP enrollment (self only)
       description: >-
         A User who already has a passkey needs a recent MFA check (step-up),
-        like registering another passkey.
+        like registering another passkey. One enrolling their first method
+        needs a session signed in with a password in the last 10 minutes
+        (403 recent_sign_in_required).
       x-substratal-phase: mvp
       x-substratal-step-up: conditional
       x-substratal-step-up-when: "the User already has an MFA method"
@@ -653,6 +665,7 @@ paths:
                   secret: { type: string }
                   otpauth_uri: { type: string }
                   expires_in: { type: integer }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
     delete:
       operationId: auth.resetMfaTotp
@@ -683,7 +696,9 @@ paths:
       description: >-
         recovery_codes is present only when TOTP is the User's first MFA
         method. A User who already has a passkey keeps their existing codes,
-        and needs a recent MFA check (step-up).
+        and needs a recent MFA check (step-up); one confirming their first
+        method needs a session signed in with a password in the last 10
+        minutes (403 recent_sign_in_required).
       x-substratal-phase: mvp
       x-substratal-step-up: conditional
       x-substratal-step-up-when: "the User already has an MFA method"
@@ -708,6 +723,7 @@ paths:
                   mfa_enabled: { type: boolean }
                   recovery_codes: { type: array, items: { type: string }, minItems: 10, maxItems: 10 }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
 
   /users/{id}/mfa/totp/disable:
@@ -974,6 +990,14 @@ paths:
       description: >-
         Requires users.list. An app-scoped key with users.list is forced to application_id=<its app>,
         and any role_id it sends must be one of its own Application's Roles (403 role_scope_mismatch).
+        An Application's owner (its owner_user_id, or any active org_admin of its
+        owner_organization_id) needs no platform permission when the request is confined to an
+        Application they own: application_id=<that app>, or role_ids that are all that
+        Application's Roles (with application_id, it alone decides). A retired Application doesn't
+        count. Results are then limited to users with an access path to it, as for
+        its own key, and any role_id outside it is 403 role_scope_mismatch. An owner's request
+        confined to no Application they own is 403 forbidden. status=deleted stays users.manage
+        only.
       x-substratal-phase: mvp
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
@@ -2495,9 +2519,10 @@ paths:
       summary: Create (or rotate) the Organization's SCIM token
       description: >-
         org_admin or organizations.manage, with a User token. Returns the secret once, for the identity
-        provider's SCIM settings, with base_url. Replaces any existing token at once. Writes
-        organization.scim_token_created.
+        provider's SCIM settings, with base_url. Replaces any existing token at once, so the old one
+        stops working with no overlap. Writes organization.scim_token_created.
       x-substratal-phase: phase3
+      x-substratal-destructive: always
       responses:
         "400": { $ref: "#/components/responses/BadRequest" }
         "201":
@@ -2515,6 +2540,7 @@ paths:
       summary: Turn SCIM off for the Organization
       description: "org_admin or organizations.manage. The token stops working at once. Writes organization.scim_token_revoked."
       x-substratal-phase: phase3
+      x-substratal-destructive: always
       responses:
         "400": { $ref: "#/components/responses/BadRequest" }
         "204": { description: Revoked }
@@ -2528,7 +2554,7 @@ paths:
       operationId: organizations.listEntitlements
       tags: [Organizations]
       summary: List org-wide (seat) grants
-      description: Same filters as GET /entitlements, scoped to this Organization.
+      description: "Same filters as GET /entitlements, scoped to this Organization. Active members and organizations.manage see every row; an app-scoped key needs entitlements.manage and sees only its own Application's rows."
       x-substratal-phase: phase2
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
@@ -2541,6 +2567,8 @@ paths:
         - { name: include_inactive, in: query, schema: { type: boolean } }
       responses:
         "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "200":
           description: A page of Entitlements
           content:
@@ -4235,6 +4263,9 @@ components:
     Limit:
       name: limit
       in: query
+      description: >-
+        Page size, 1–100 (default 25). A value above 100 is clamped to 100, and
+        one below 1 to 1, rather than rejected (Conventions → Size and length limits).
       schema: { type: integer, minimum: 1, default: 25, maximum: 100 }
     Cursor:
       name: cursor
@@ -5112,7 +5143,7 @@ components:
     SubscriptionStatus:
       type: string
       enum: [active, trialing, past_due, canceled, unpaid, incomplete, incomplete_expired, paused]
-      description: "Mirrors the payment processor. active, trialing, and past_due cover their users with Standard; the rest don't."
+      description: "Mirrors the payment processor. active, trialing, and past_due cover their users with Standard. The rest don't, except that a paid-up subscription canceled mid-period keeps covering until current_period_end; plan says whether it covers now."
 
     Tenant:
       type: object
@@ -5498,7 +5529,7 @@ components:
             expired: { type: integer }
             revoked: { type: integer }
         subscriptions:
-          description: "Covering subscriptions (active, trialing, or past_due) by subscriber type. null when tenant_id is set."
+          description: "Covering subscriptions (active, trialing, or past_due, or canceled with paid time left) by subscriber type. null when tenant_id is set."
           oneOf:
             - type: "null"
             - type: object
