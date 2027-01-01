@@ -1,5 +1,7 @@
 # Substratal Hub for macOS
 
+[![CI](https://github.com/CompositeCode/substratalapps-macos/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CompositeCode/substratalapps-macos/actions/workflows/ci.yml) [![Release](https://github.com/CompositeCode/substratalapps-macos/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/CompositeCode/substratalapps-macos/actions/workflows/release.yml) ![Swift 6.0](https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white) ![macOS 15.0+](https://img.shields.io/badge/macOS-15.0%2B-000000?logo=apple&logoColor=white) [![Last commit](https://img.shields.io/github/last-commit/CompositeCode/substratalapps-macos)](https://github.com/CompositeCode/substratalapps-macos/commits/main) [![Open issues](https://img.shields.io/github/issues/CompositeCode/substratalapps-macos)](https://github.com/CompositeCode/substratalapps-macos/issues)
+
 The native macOS client for the [Substratal Apps Platform API](https://compositecode.github.io/substratalapps.com/): the Hub that staff and app developers use to run the platform (users, access, roles, Applications, API keys, webhooks, tenants and the audit log), plus every person's own apps, inbox, account and plan.
 
 - **UI spec:** [Hub interface specifications → macOS](https://specs.substratalapps.com/platforms/macos.html) (75 screens, the source of truth for screens, copy and behavior)
