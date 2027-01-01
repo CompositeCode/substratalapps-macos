@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Substratal Apps — Platform API
-  version: "1.0.0-draft.38"
+  version: "1.0.0-draft.60"
   summary: >-
     User accounts, auth, roles, per-app entitlements (the on/off access
     switch), profiles, settings, organizations, tenancy, subscription billing,
@@ -101,7 +101,14 @@ paths:
         - $ref: "#/components/parameters/ApiVersion"
       tags: [Auth]
       summary: Create an account with email and password
-      description: "An email held by an invited User is rejected with 409 email_taken (details.reason invitation_pending) and the invitation is re-sent; invitations complete only through invitations/accept."
+      description: >-
+        An email held by an invited User is rejected with 409 email_taken (details.reason invitation_pending) and
+        the invitation is re-sent; invitations complete only through invitations/accept. An email on the mode's
+        sign-up blocks (its domain, or the whole address) is refused with exactly the response a malformed email
+        gets, 422 validation_failed with email invalid_format, and no email is sent (Users → Sign-up blocks). So
+        is an email whose domain is on the disposable email list, while the mode's block_disposable_email
+        platform setting is on (the default) and no allow_domain sign-up block lets the domain through.
+        Invitations are never refused either way.
       security: []
       x-substratal-phase: mvp
       requestBody:
@@ -173,7 +180,8 @@ paths:
       description: >-
         Send the mfa_token and exactly one of code (TOTP), recovery_code, or
         passkey (an assertion for options from POST /auth/mfa/passkey-options).
-        A passkey sign-in adds hwk to the session's amr.
+        A passkey sign-in adds hwk to the session's amr. 429 too_many_attempts
+        after 5 failures for the account in 15 minutes, across challenges.
       security: []
       x-substratal-phase: mvp
       requestBody:
@@ -261,6 +269,19 @@ paths:
               schema: { $ref: "#/components/schemas/AuthSession" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: >-
+            refresh_in_progress: the refresh token was rotated less than 10 seconds
+            ago by a concurrent refresh. Nothing is revoked; retry with the newer
+            refresh token, or without one, retry this token after Retry-After
+            (which then counts as reuse and revokes the session).
+          headers:
+            Retry-After:
+              description: Seconds left in the concurrent-refresh grace window.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /auth/logout:
     post:
@@ -446,6 +467,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OAuthError" }
+        "401":
+          description: invalid_client (unknown client_id), in the OAuth error shape
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OAuthError" }
 
   /auth/email/verify:
     post:
@@ -454,6 +480,10 @@ paths:
         - $ref: "#/components/parameters/ApiVersion"
       tags: [Auth]
       summary: Confirm an email address from an emailed token
+      description: >-
+        400 token_invalid when the token is expired, used or unknown, and also for a pending email change whose
+        new address sign-up would now refuse (a sign-up block, or a disposable domain while
+        block_disposable_email is on).
       security: []
       x-substratal-phase: mvp
       requestBody:
@@ -609,6 +639,9 @@ paths:
         - $ref: "#/components/parameters/ApiVersion"
       tags: [Auth]
       summary: Change password given the current one (self only)
+      description: >-
+        401 invalid_credentials on a wrong current password; 429
+        too_many_attempts after 5 wrong ones in 15 minutes.
       x-substratal-phase: mvp
       requestBody:
         required: true
@@ -625,6 +658,7 @@ paths:
         "204": { description: Changed; other sessions revoked }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "422": { $ref: "#/components/responses/Unprocessable" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /users/{id}/mfa/totp:
     parameters:
@@ -637,7 +671,9 @@ paths:
       summary: Begin TOTP enrollment (self only)
       description: >-
         A User who already has a passkey needs a recent MFA check (step-up),
-        like registering another passkey.
+        like registering another passkey. One enrolling their first method
+        needs a session signed in with a password in the last 10 minutes
+        (403 recent_sign_in_required).
       x-substratal-phase: mvp
       x-substratal-step-up: conditional
       x-substratal-step-up-when: "the User already has an MFA method"
@@ -653,6 +689,7 @@ paths:
                   secret: { type: string }
                   otpauth_uri: { type: string }
                   expires_in: { type: integer }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
     delete:
       operationId: auth.resetMfaTotp
@@ -683,7 +720,9 @@ paths:
       description: >-
         recovery_codes is present only when TOTP is the User's first MFA
         method. A User who already has a passkey keeps their existing codes,
-        and needs a recent MFA check (step-up).
+        and needs a recent MFA check (step-up); one confirming their first
+        method needs a session signed in with a password in the last 10
+        minutes (403 recent_sign_in_required).
       x-substratal-phase: mvp
       x-substratal-step-up: conditional
       x-substratal-step-up-when: "the User already has an MFA method"
@@ -708,6 +747,7 @@ paths:
                   mfa_enabled: { type: boolean }
                   recovery_codes: { type: array, items: { type: string }, minItems: 10, maxItems: 10 }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
 
   /users/{id}/mfa/totp/disable:
@@ -974,6 +1014,14 @@ paths:
       description: >-
         Requires users.list. An app-scoped key with users.list is forced to application_id=<its app>,
         and any role_id it sends must be one of its own Application's Roles (403 role_scope_mismatch).
+        An Application's owner (its owner_user_id, or any active org_admin of its
+        owner_organization_id) needs no platform permission when the request is confined to an
+        Application they own: application_id=<that app>, or role_ids that are all that
+        Application's Roles (with application_id, it alone decides). A retired Application doesn't
+        count. Results are then limited to users with an access path to it, as for
+        its own key, and any role_id outside it is 403 role_scope_mismatch. An owner's request
+        confined to no Application they own is 403 forbidden. status=deleted stays users.manage
+        only.
       x-substratal-phase: mvp
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
@@ -995,6 +1043,39 @@ paths:
           schema: { type: array, items: { type: string }, maxItems: 20 }
         - { name: created_after, in: query, schema: { type: string, format: date-time } }
         - { name: created_before, in: query, schema: { type: string, format: date-time } }
+        - name: email_domain
+          in: query
+          description: >-
+            Exact match on the canonical form of the part of the email after the @. A subdomain
+            doesn't match (throwaway.tld doesn't match mail.throwaway.tld). The canonical form is
+            UTS #46 (case, fullwidth and decomposed forms folded, a Unicode domain and its xn-- form
+            the same) with invisible characters and a trailing dot removed, so every such spelling,
+            asked for or signed up with, matches the same users; emails themselves are stored as
+            typed. Must be a valid hostname or a domain an email address can have, or 422
+            validation_failed.
+          schema: { type: string, minLength: 1, maxLength: 253 }
+        - { name: email_verified, in: query, schema: { type: boolean } }
+        - { name: never_signed_in, in: query, description: "true: users who have never signed in (last_login_at is null). false: users who have. Sign-up signs the new account in, so a self-service sign-up never matches true; use returned=false to find sign-ups that never came back.", schema: { type: boolean } }
+        - { name: returned, in: query, description: "false: users who have never signed in again after signing up (returned_at is null), the abuse-triage signal. true: users who have. Accepting an invitation counts as signing in again.", schema: { type: boolean } }
+        - { name: signup_application_id, in: query, description: "Users who signed up through this Application. Narrows the result; never widens an app key's or an owner's confined set.", schema: { type: string } }
+        - name: disposable
+          in: query
+          description: >-
+            true: users whose canonical email domain (as email_domain matches it) is on the disposable
+            email list and not allowed in this mode by an allow_domain sign-up block. false: everyone
+            else. The same rule as disposable on GET /users/email-domains rows, so the counts agree.
+            Independent of block_disposable_email: users who signed up before a domain was listed, or
+            while blocking was off, still match.
+          schema: { type: boolean }
+        - name: signup_network
+          in: query
+          description: >-
+            users.manage only (403 forbidden otherwise). Users whose sign-up network (the IPv4 /24
+            or IPv6 /64 their signup_ip belongs to) lies inside this CIDR block, e.g. 203.0.113.0/24,
+            198.51.100.0/22 or 2001:db8:1:2::/64. The prefix must be at most /24 for IPv4 and /64
+            for IPv6 (422 out_of_range), and host bits are ignored; anything that isn't a CIDR block
+            is 422 invalid_format. Users with no signup_ip never match.
+          schema: { type: string, maxLength: 64 }
       responses:
         "400": { $ref: "#/components/responses/BadRequest" }
         "200":
@@ -1035,6 +1116,234 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Unprocessable" }
+
+  /users/email-domains:
+    get:
+      operationId: users.emailDomains
+      tags: [Users]
+      summary: Sign-up counts per email domain for a created_at window
+      description: >-
+        Users created in the window, grouped by the canonical form of the part of their email
+        after the @ (as GET /users?email_domain= matches it), most users first, then by domain.
+        Who may call it, and which users they see, is
+        exactly as for GET /users (users.list, an app-confined users.list key forced to its own
+        Application, or an Application's owner confined to an app they own), and the filters are
+        GET /users's, without q, email and include. created_after is required, and the window ending at
+        created_before (default: now, with an hour's slack) must be at most 90 days long, or 422
+        validation_failed.
+        A Unicode domain, its xn-- form, and fullwidth, decomposed or upper-case spellings are one
+        row, labelled with the xn-- form. Each row says whether the domain is on the disposable
+        email list (disposable, disposable_sources; Users → Sign-up blocks → Disposable email
+        domains).
+      x-substratal-phase: mvp
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: created_after
+          in: query
+          description: Required (422 required without it). Start of the window, exclusive.
+          schema: { type: string, format: date-time }
+        - name: created_before
+          in: query
+          description: >-
+            End of the window, exclusive. Defaults to now. Must be after created_after and at most
+            90 days after it (422 out_of_range). When it defaults, the 90 days get an hour's slack,
+            so created_after=<90 days ago> works.
+          schema: { type: string, format: date-time }
+        - { name: status, in: query, description: "deleted is allowed for users.manage only", schema: { type: string, enum: [active, invited, suspended, deleted] } }
+        - { name: application_id, in: query, schema: { type: string } }
+        - { name: organization_id, in: query, schema: { type: string } }
+        - name: role_id
+          in: query
+          description: Users holding any of these Roles by explicit assignment. Repeatable.
+          style: form
+          explode: true
+          schema: { type: array, items: { type: string }, maxItems: 20 }
+        - name: email_domain
+          in: query
+          description: Only this domain's row, matched as GET /users?email_domain= matches. Must be a valid hostname or a domain an email address can have, or 422 validation_failed.
+          schema: { type: string, minLength: 1, maxLength: 253 }
+        - { name: email_verified, in: query, schema: { type: boolean } }
+        - { name: never_signed_in, in: query, description: "true: users who have never signed in (last_login_at is null). false: users who have. Sign-up signs the new account in, so a self-service sign-up never matches true; use returned=false to find sign-ups that never came back.", schema: { type: boolean } }
+        - { name: returned, in: query, description: "false: users who have never signed in again after signing up (returned_at is null), the abuse-triage signal. true: users who have. Accepting an invitation counts as signing in again.", schema: { type: boolean } }
+        - { name: signup_application_id, in: query, description: "Users who signed up through this Application. Narrows the result; never widens an app key's or an owner's confined set.", schema: { type: string } }
+        - { name: disposable, in: query, description: "Only disposable (true) or only other (false) domains, matched as GET /users?disposable= matches.", schema: { type: boolean } }
+      responses:
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "200":
+          description: A page of email domains with their counts
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserEmailDomainPage" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+
+
+  /users/signup-networks:
+    get:
+      operationId: users.signupNetworks
+      tags: [Users]
+      summary: Sign-up counts per network for a created_at window
+      description: >-
+        Requires users.manage. Users created in the window, grouped by sign-up network (the IPv4 /24
+        or IPv6 /64 their signup_ip belongs to), most users first, then by network, with each
+        network's busiest hour. Users with no signup_ip (created other than by sign-up, from before
+        1.0.0-draft.59 without a surviving sign-up session, or signed up more than 90 days ago,
+        after which it's deleted) aren't counted. The filters are GET /users's, without q, email
+        and include; created_after is required, and the window ending at created_before (default:
+        now, with an hour's slack) must be at most 90 days long, or 422 validation_failed. A
+        network is a signal, not proof: carrier NAT and shared proxies put unrelated people behind
+        one network.
+      x-substratal-phase: mvp
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: created_after
+          in: query
+          description: Required (422 required without it). Start of the window, exclusive.
+          schema: { type: string, format: date-time }
+        - name: created_before
+          in: query
+          description: >-
+            End of the window, exclusive. Defaults to now. Must be after created_after and at most
+            90 days after it (422 out_of_range). When it defaults, the 90 days get an hour's slack,
+            so created_after=<90 days ago> works.
+          schema: { type: string, format: date-time }
+        - { name: status, in: query, schema: { type: string, enum: [active, invited, suspended, deleted] } }
+        - { name: application_id, in: query, schema: { type: string } }
+        - { name: organization_id, in: query, schema: { type: string } }
+        - name: role_id
+          in: query
+          description: Users holding any of these Roles by explicit assignment. Repeatable.
+          style: form
+          explode: true
+          schema: { type: array, items: { type: string }, maxItems: 20 }
+        - name: email_domain
+          in: query
+          description: Only users with this email domain, matched as GET /users?email_domain= matches. Must be a valid hostname or a domain an email address can have, or 422 validation_failed.
+          schema: { type: string, minLength: 1, maxLength: 253 }
+        - { name: email_verified, in: query, schema: { type: boolean } }
+        - { name: never_signed_in, in: query, description: "true: users who have never signed in (last_login_at is null). false: users who have.", schema: { type: boolean } }
+        - { name: returned, in: query, description: "false: users who have never signed in again after signing up (returned_at is null). true: users who have.", schema: { type: boolean } }
+        - { name: signup_application_id, in: query, description: "Users who signed up through this Application.", schema: { type: string } }
+        - { name: disposable, in: query, description: "Only users with a disposable (true) or another (false) email domain, matched as GET /users?disposable= matches.", schema: { type: boolean } }
+        - name: signup_network
+          in: query
+          description: Only networks inside this CIDR block, matched as GET /users?signup_network= matches (at most /24 for IPv4, /64 for IPv6).
+          schema: { type: string, maxLength: 64 }
+      responses:
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "200":
+          description: A page of sign-up networks with their counts
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserSignupNetworkPage" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+  /signup-blocks:
+    get:
+      operationId: signupBlocks.list
+      tags: [Users]
+      summary: List sign-up blocks (users.manage)
+      description: >-
+        The mode's blocked domains and email addresses and its allow_domain entries, newest first, expired ones
+        included (they no longer match). Requires users.manage.
+      x-substratal-phase: mvp
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Include"
+        - { name: kind, in: query, schema: { $ref: "#/components/schemas/SignupBlockKind" } }
+      responses:
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "200":
+          description: A page of Sign-up blocks
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SignupBlockPage" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+    post:
+      operationId: signupBlocks.create
+      tags: [Users]
+      summary: Block a domain or an email address from sign-up, or allow a disposable domain (users.manage)
+      description: >-
+        Requires users.manage. With kind domain or email, POST /auth/signup and an email change refuse a
+        matching address in this mode, with the response a malformed email gets. With kind allow_domain, a
+        domain on the disposable email list is let through in this mode (an operator's override for a domain
+        listed by mistake): it's no longer refused while block_disposable_email is on, and it reports
+        disposable false in triage. An allow_domain entry never overrides a domain or email block, and does
+        nothing for a domain the lists don't name (it takes effect if a later list refresh adds it). value is normalised: a domain is lowercased, mapped to its
+        ASCII (xn--) form, and loses a trailing dot; an email is lowercased with its domain normalised the same
+        way, with no plus-address folding. A domain matches exactly, not its subdomains. A well-known shared
+        email provider's domain (gmail.com, outlook.com, ...) also needs confirm_shared_provider true, or 422
+        validation_failed (blocks only). The same kind and normalised value twice is 409 signup_block_exists,
+        even when the existing entry has expired. expires_at must be in the future. Writes
+        signup_block.created.
+      x-substratal-phase: mvp
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/IdempotencyKeyOptional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SignupBlockCreate" }
+      responses:
+        "201":
+          description: Block created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SignupBlock" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+
+  /signup-blocks/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    delete:
+      operationId: signupBlocks.delete
+      tags: [Users]
+      summary: Remove a sign-up block or allow entry (users.manage)
+      description: Requires users.manage. The entry stops applying at once. Writes signup_block.deleted.
+      x-substratal-phase: mvp
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+      responses:
+        "204": { description: Removed }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /signup-blocks/disposable-refusals:
+    get:
+      operationId: signupBlocks.disposableRefusals
+      tags: [Users]
+      summary: Sign-ups refused for a disposable email domain, per domain (users.manage)
+      description: >-
+        Requires users.manage. The mode's sign-up and email-change attempts refused because the address's
+        domain is on the disposable email list (block_disposable_email on, no allow_domain entry), counted per
+        domain, most first, then by domain. Retries count. A refusal by a domain or email sign-up block
+        counts on that block's hits instead. Live-mode counts are never reset; test-mode rows are purged 30 days
+        after their last refusal. A domain since allowed shows allowed true.
+      x-substratal-phase: mvp
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "200":
+          description: A page of refused disposable domains
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DisposableRefusalPage" }
+        "403": { $ref: "#/components/responses/Forbidden" }
 
   /users/bulk-invite:
     post:
@@ -1114,6 +1423,46 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Unprocessable" }
 
+  /users/bulk-delete:
+    post:
+      operationId: users.bulkDelete
+      tags: [Users]
+      summary: Soft-delete up to 25 users in one call (users.manage)
+      description: >-
+        Requires users.manage. Each id is DELETE /users/{id} with the shared reason, processed
+        independently, each with its own user.deleted Audit Event and webhooks. An already-deleted
+        User is a 204 result with no change. The protected superadmin is a per-item 409 user_protected,
+        and the caller's own id a per-item 409 cannot_delete_self. Like DELETE /users/{id} it needs a recent
+        MFA check (403 reauthentication_required for the whole batch). Each id counts against
+        DELETE /users/{id}'s rate limit. The response is 200 with one result per id, in request order; an item's status is
+        what DELETE /users/{id} would have returned. See /api-reference/conventions/#bulk-operations.
+      x-substratal-phase: mvp
+      x-substratal-destructive: always
+      x-substratal-step-up: always
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_ids]
+              properties:
+                user_ids: { type: array, minItems: 1, maxItems: 25, items: { type: string } }
+                reason: { type: string, maxLength: 2000 }
+      responses:
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "200":
+          description: One result per id, in request order
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BulkResults" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+
   /users/{id}:
     parameters:
       - $ref: "#/components/parameters/UserIdOrMe"
@@ -1123,6 +1472,12 @@ paths:
         - $ref: "#/components/parameters/ApiVersion"
       tags: [Users]
       summary: Fetch one user
+      description: >-
+        Self, users.list, an app-scoped key with users.list (only for users with an access path
+        to its Application), or an Application's owner (its owner_user_id, or any active org_admin
+        of its owner_organization_id) for users with an access path to a non-retired Application
+        they own, who sees what that Application's users.list key would. Anyone else gets 404, and
+        a deleted user stays users.manage only.
       x-substratal-phase: mvp
       responses:
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -1138,6 +1493,11 @@ paths:
       operationId: users.update
       tags: [Users]
       summary: Update email (self, pending verification) or status (users.manage)
+      description: >-
+        A new email on the mode's sign-up blocks, or (while block_disposable_email is on) at a domain on the
+        disposable email list that no allow_domain entry lets through, is refused with 422 validation_failed,
+        email invalid_format, the same as a malformed one, for a self-service change and an admin's alike
+        (Users → Sign-up blocks).
       x-substratal-phase: mvp
       x-substratal-destructive: conditional
       x-substratal-destructive-when: "status becomes suspended"
@@ -1174,11 +1534,19 @@ paths:
       x-substratal-phase: mvp
       x-substratal-destructive: always
       x-substratal-step-up: always
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, maxLength: 2000, description: "Recorded on the user.deleted Audit Event." }
       responses:
         "400": { $ref: "#/components/responses/BadRequest" }
         "204": { description: Deleted }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
 
   /users/{id}/suspend:
     parameters:
@@ -1233,7 +1601,14 @@ paths:
         - $ref: "#/components/parameters/ApiVersion"
       tags: [Users]
       summary: Export everything this API holds about this user
-      description: "Self, or users.manage. GDPR Article 20 / CCPA right-to-know. Covers every table the hard-delete cascade clears, plus global Settings, which the cascade leaves in place."
+      description: >-
+        Self, or users.manage. GDPR Article 20 / CCPA right-to-know. Covers every table the hard-delete
+        cascade clears, plus global Settings, which the cascade leaves in place, and the User's entry on
+        the email suppression list. Returns the bundle inline (200) when it fits in one response (about
+        5 MB). A larger bundle returns 202 with a UserExportJob instead: poll
+        GET /users/{id}/exports/{exportId} until status is ready, then download the same bundle, as one
+        JSON file, from download_url. While a job for this User is pending or running, a request returns
+        that job (202) and doesn't count toward the limit of 5 per User per day.
       x-substratal-phase: mvp
       responses:
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -1242,7 +1617,34 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/UserExport" }
+        "202":
+          description: Too large to return inline; the export is being written to a file
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserExportJob" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
+
+  /users/{id}/exports/{exportId}:
+    parameters:
+      - $ref: "#/components/parameters/UserIdOrMe"
+      - { name: exportId, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: users.getExport
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+      tags: [Users]
+      summary: Fetch an export job's status, and its download link once ready
+      description: "Self, or users.manage. 404 if the job doesn't exist or belongs to another User. download_url is freshly signed on every call and valid for 15 minutes."
+      x-substratal-phase: mvp
+      responses:
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "200":
+          description: The export job
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserExportJob" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /users/{id}/erasure-requests:
     parameters:
@@ -1315,6 +1717,10 @@ paths:
         - $ref: "#/components/parameters/ApiVersion"
       tags: [Profiles]
       summary: Fetch global Profile
+      description: >-
+        Who may read it is as for users.get: self, users.list, an app-scoped key with users.list
+        (for users with an access path to its Application), or an Application's owner (for users
+        with an access path to a non-retired Application they own). Anyone else gets 404.
       x-substratal-phase: mvp
       responses:
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -2254,6 +2660,31 @@ paths:
 
   # ───────────────────────────── Organizations ─────────────────────────────
 
+  /users/{id}/organizations:
+    parameters:
+      - $ref: "#/components/parameters/UserIdOrMe"
+    get:
+      operationId: organizations.listForUser
+      tags: [Organizations]
+      summary: A user's Organization memberships
+      description: "Each Organization the user belongs to, with that user's my_role and my_membership_status. Self (including pending invitations, shown as on organizations.list), organizations.manage (any user, pending included), or an app-scoped API Key holding users.list for a user with an access path to its Application (active memberships only, in Organizations related to its Application, without created_by; anyone else 404s). Read-only."
+      x-substratal-phase: phase2
+      parameters:
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Include"
+        - { name: membership_status, in: query, schema: { $ref: "#/components/schemas/OrganizationMembershipStatus" } }
+      responses:
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "200":
+          description: A page of Organizations, each with the user's my_role and my_membership_status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrganizationPage" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /organizations:
     get:
       operationId: organizations.list
@@ -2309,6 +2740,7 @@ paths:
         - $ref: "#/components/parameters/ApiVersion"
       tags: [Organizations]
       summary: Fetch one Organization
+      description: "Active members and organizations.manage; also an app-scoped API Key holding users.list, for an Organization related to its Application (one holding a live grant to it, or with an active member who holds a live personal Entitlement to it or belongs to an Organization holding one; live is active or disabled), without my_role and created_by. Anyone else gets 404."
       x-substratal-phase: phase2
       responses:
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -2355,6 +2787,7 @@ paths:
       operationId: organizations.listMembers
       tags: [Organizations]
       summary: List members
+      description: "Active members and organizations.manage. An app-scoped API Key holding users.list may list the members of an Organization related to its Application (as on organizations.get), read-only: active members only (never deleted Users), without email, and q matches display_name only."
       x-substratal-phase: phase2
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
@@ -2495,9 +2928,10 @@ paths:
       summary: Create (or rotate) the Organization's SCIM token
       description: >-
         org_admin or organizations.manage, with a User token. Returns the secret once, for the identity
-        provider's SCIM settings, with base_url. Replaces any existing token at once. Writes
-        organization.scim_token_created.
+        provider's SCIM settings, with base_url. Replaces any existing token at once, so the old one
+        stops working with no overlap. Writes organization.scim_token_created.
       x-substratal-phase: phase3
+      x-substratal-destructive: always
       responses:
         "400": { $ref: "#/components/responses/BadRequest" }
         "201":
@@ -2515,6 +2949,7 @@ paths:
       summary: Turn SCIM off for the Organization
       description: "org_admin or organizations.manage. The token stops working at once. Writes organization.scim_token_revoked."
       x-substratal-phase: phase3
+      x-substratal-destructive: always
       responses:
         "400": { $ref: "#/components/responses/BadRequest" }
         "204": { description: Revoked }
@@ -2528,7 +2963,7 @@ paths:
       operationId: organizations.listEntitlements
       tags: [Organizations]
       summary: List org-wide (seat) grants
-      description: Same filters as GET /entitlements, scoped to this Organization.
+      description: "Same filters as GET /entitlements, scoped to this Organization. Active members and organizations.manage see every row; an app-scoped key needs entitlements.manage and sees only its own Application's rows."
       x-substratal-phase: phase2
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
@@ -2541,6 +2976,8 @@ paths:
         - { name: include_inactive, in: query, schema: { type: boolean } }
       responses:
         "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "200":
           description: A page of Entitlements
           content:
@@ -2727,9 +3164,11 @@ paths:
     get:
       operationId: billing.listPrices
       tags: [Billing]
-      summary: Standard's prices, monthly and yearly (User token)
+      summary: Standard's prices, monthly and yearly (User token or app key)
       description: >-
-        Any signed-in User. Each price is in cents per user per interval, the amount Checkout
+        Any signed-in User, or any app-scoped API Key with no permission needed, for an
+        Application's public pricing page. A platform-scoped key gets 400 user_token_required.
+        Every caller gets the same body, cacheable for five minutes. Each price is in cents per user per interval, the amount Checkout
         charges. An interval whose price is missing from the payment processor is left out, so
         the list can hold one price. 503 billing_unavailable when billing isn't configured or no
         price can be read.
@@ -2739,6 +3178,10 @@ paths:
       responses:
         "200":
           description: Standard's prices
+          headers:
+            Cache-Control:
+              description: "public, max-age=300: the body is the same for every caller."
+              schema: { type: string }
           content:
             application/json:
               schema:
@@ -2901,6 +3344,12 @@ paths:
       operationId: billing.updateOrganizationSubscription
       tags: [Billing]
       summary: Choose which members the Organization's subscription covers (org admin)
+      description: >-
+        Changes member_scope / member_overrides. While the subscription is canceled
+        but still covering until the end of its paid period, a change is
+        409 subscription_members_frozen (details.covers_until): it covers only the
+        members it covered when it was canceled. Sending the current selection
+        unchanged succeeds.
       x-substratal-phase: phase2
       parameters:
         - $ref: "#/components/parameters/ApiVersion"
@@ -3252,7 +3701,7 @@ paths:
               type: object
               required: [url, events]
               properties:
-                url: { type: string, format: uri }
+                url: { type: string, format: uri, maxLength: 2048 }
                 events:
                   type: array
                   minItems: 1
@@ -3260,7 +3709,7 @@ paths:
                     oneOf:
                       - $ref: "#/components/schemas/WebhookEvent"
                       - { type: string, const: "*" }
-                description: { type: string, maxLength: 255 }
+                description: { type: string, maxLength: 2000 }
                 scope: { type: string, description: "An application_id, or 'platform' (webhooks.manage only). Required for an owner's User token or a webhooks.manage caller; optional for an app key, where it defaults to (and must equal) the key's own Application." }
       responses:
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -3304,9 +3753,9 @@ paths:
             schema:
               type: object
               properties:
-                url: { type: string, format: uri }
+                url: { type: string, format: uri, maxLength: 2048 }
                 events: { type: array, items: { type: string } }
-                description: { type: string, maxLength: 255 }
+                description: { type: string, maxLength: 2000 }
                 api_version: { type: string }
                 status: { type: string, enum: [healthy] }
       responses:
@@ -4235,6 +4684,12 @@ components:
     Limit:
       name: limit
       in: query
+      description: >-
+        The most items a page holds, 1–100 (default 25). A value above 100 is
+        clamped to 100, and one below 1 to 1, rather than rejected (Conventions →
+        Size and length limits). A page can hold fewer than `limit` items while
+        `page.has_more` is true (Conventions → Pagination), so follow
+        `has_more`/`next_cursor` rather than treating a short page as the end.
       schema: { type: integer, minimum: 1, default: 25, maximum: 100 }
     Cursor:
       name: cursor
@@ -4299,7 +4754,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Conflict:
-      description: "State conflict (version_conflict, idempotency_key_reused, entitlement_already_exists, entitlement_platform_managed, subscription_exists, user_protected, invalid_status_transition, …)"
+      description: "State conflict (version_conflict, refresh_in_progress, idempotency_key_reused, entitlement_already_exists, entitlement_platform_managed, subscription_exists, subscription_members_frozen, user_protected, invalid_status_transition, …)"
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -4368,7 +4823,7 @@ components:
             required: [id, status]
             properties:
               id: { type: string, description: The item's id, as sent }
-              status: { type: integer, description: "The status the single call would have returned: 200 on success, otherwise the error's 4xx or 500" }
+              status: { type: integer, description: "The status the single call would have returned: 200 on success (204 for a delete), otherwise the error's 4xx or 500" }
               error: { $ref: "#/components/schemas/BulkItemError" }
 
     BulkInviteResults:
@@ -4647,6 +5102,9 @@ components:
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
         last_login_at: { type: [string, "null"], format: date-time }
+        returned_at: { type: [string, "null"], format: date-time, description: "The first time this User signed in other than through the session sign-up issued: a password sign-in, completing MFA, or accepting an invitation. A refresh doesn't count. Set once, never changed. Best-effort for Users created before 1.0.0-draft.58: backfilled from the sessions still on record, or else from last_login_at, which then gives a later time than the true first return." }
+        signup_ip: { type: [string, "null"], description: "users.manage only: absent for every other caller. The IP address POST /auth/signup was called from (as the session it issued recorded it). null for Users created any other way, and 90 days after sign-up, when it's deleted. Personal data; read-only. Best-effort for Users created before 1.0.0-draft.59: filled from their sign-up session if it was still on record." }
+        signup_user_agent: { type: [string, "null"], maxLength: 512, description: "users.manage only: absent for every other caller. The user agent POST /auth/signup was called with, truncated to 512 bytes. null as signup_ip is. Personal data; read-only." }
         expires_at: { type: [string, "null"], format: date-time, description: "When a test-mode User stops working (Auth → Test-mode Users → Lifetime). Always null for live Users." }
         plan: { $ref: "#/components/schemas/Plan" }
         plan_sources: { type: array, items: { $ref: "#/components/schemas/PlanSource" }, description: "What gives this User Standard: their own subscription, an Organization's, or both. Empty on Free." }
@@ -4657,6 +5115,48 @@ components:
         - type: object
           properties:
             data: { type: array, items: { $ref: "#/components/schemas/User" } }
+
+    UserEmailDomainCount:
+      type: object
+      required: [email_domain, users, unverified, never_signed_in, not_returned, newest_created_at, disposable, disposable_sources]
+      properties:
+        email_domain: { type: string, description: "The canonical form of the part of the email after the @: UTS #46 in xn-- form, without invisible characters or a trailing dot. A domain UTS #46 refuses is shown lowercased instead." }
+        users: { type: integer, minimum: 1, description: Users in the window with this domain. }
+        unverified: { type: integer, minimum: 0, description: "Of those, how many have email_verified false." }
+        never_signed_in: { type: integer, minimum: 0, description: "Of those, how many have never signed in (last_login_at is null). Self-service sign-ups are signed in at sign-up, so this counts only Users created for someone (an invitation, POST /users, a bulk import, SCIM) who have never signed in." }
+        not_returned: { type: integer, minimum: 0, description: "Of those, how many have never signed in again after signing up (returned_at is null)." }
+        newest_created_at: { type: string, format: date-time, description: The most recent created_at among them. }
+        disposable: { type: boolean, description: "true when the domain is on the disposable email list and this mode has no live allow_domain sign-up block for it. An allowed domain is false, with disposable_sources still naming the lists. GET /users?disposable=true matches exactly these rows' users." }
+        disposable_sources:
+          type: array
+          description: "The vendored lists that name the domain, whether or not it's allowed; empty when none does."
+          items: { type: string, enum: [disposable-email-domains, fakefilter] }
+
+    UserEmailDomainPage:
+      allOf:
+        - $ref: "#/components/schemas/PageEnvelope"
+        - type: object
+          properties:
+            data: { type: array, items: { $ref: "#/components/schemas/UserEmailDomainCount" } }
+
+    UserSignupNetworkCount:
+      type: object
+      required: [signup_network, users, unverified, not_returned, peak_per_hour, first_created_at, newest_created_at]
+      properties:
+        signup_network: { type: string, description: "The network, in CIDR notation: an IPv4 /24 (203.0.113.0/24) or an IPv6 /64 (2001:db8:1:2::/64)." }
+        users: { type: integer, minimum: 1, description: Users in the window who signed up from this network. }
+        unverified: { type: integer, minimum: 0, description: "Of those, how many have email_verified false." }
+        not_returned: { type: integer, minimum: 0, description: "Of those, how many have never signed in again after signing up (returned_at is null)." }
+        peak_per_hour: { type: integer, minimum: 1, description: "The most of those created in any one clock hour (UTC) of the window: a burst stands out as close to users." }
+        first_created_at: { type: string, format: date-time, description: The earliest created_at among them. }
+        newest_created_at: { type: string, format: date-time, description: The most recent created_at among them. }
+
+    UserSignupNetworkPage:
+      allOf:
+        - $ref: "#/components/schemas/PageEnvelope"
+        - type: object
+          properties:
+            data: { type: array, items: { $ref: "#/components/schemas/UserSignupNetworkCount" } }
 
     ErasureRequest:
       type: object
@@ -4674,6 +5174,17 @@ components:
         user: { $ref: "#/components/schemas/User" }
         profile: { $ref: "#/components/schemas/Profile" }
         settings: { $ref: "#/components/schemas/Settings" }
+        email_suppression:
+          description: "The User's current email address's entry on the email suppression list (matched case-insensitively), or null. The list keeps only these fields."
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [address, reason, first_at, last_at]
+              properties:
+                address: { type: string, description: "As our email provider reported it, which may differ in case from the User's email." }
+                reason: { type: string, enum: [bounce, complaint] }
+                first_at: { type: string, format: date-time }
+                last_at: { type: string, format: date-time }
         identities:
           type: array
           description: "Never includes password_hash or mfa_secret."
@@ -4721,6 +5232,22 @@ components:
           type: array
           description: "Every notification still retained (90 days), without deliveries."
           items: { $ref: "#/components/schemas/Notification" }
+
+    UserExportJob:
+      type: object
+      description: "An account export too large to return inline, written to a file by a job (usually within a minute)."
+      required: [id, user_id, status, download_url, download_url_expires_at, error, created_at, completed_at, expires_at, test_mode]
+      properties:
+        id: { type: string, description: "uex_…" }
+        user_id: { type: string }
+        status: { type: string, enum: [pending, running, ready, failed] }
+        download_url: { type: [string, "null"], format: uri, description: "Set once ready: the UserExport bundle as one JSON file. Signed, valid for 15 minutes; fetch the job again for a fresh one." }
+        download_url_expires_at: { type: [string, "null"], format: date-time }
+        error: { type: [string, "null"], description: "Set when failed: too_large (over 400 MB), timeout, user_not_found, or internal_error. Request the export again, or ask support." }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: [string, "null"], format: date-time }
+        expires_at: { type: string, format: date-time, description: "When the file and this job are deleted: 7 days after the request, or sooner if the User is erased." }
+        test_mode: { type: boolean }
 
     # ── Profiles & Settings ──
     ProfileWrite:
@@ -5078,7 +5605,7 @@ components:
       type: object
       properties:
         user_id: { type: string }
-        email: { type: string, format: email }
+        email: { type: string, format: email, description: "Omitted for an app-scoped API Key" }
         display_name: { type: [string, "null"], description: "null while the membership is pending" }
         membership_status: { $ref: "#/components/schemas/OrganizationMembershipStatus" }
         role: { $ref: "#/components/schemas/OrganizationMemberRole" }
@@ -5112,7 +5639,7 @@ components:
     SubscriptionStatus:
       type: string
       enum: [active, trialing, past_due, canceled, unpaid, incomplete, incomplete_expired, paused]
-      description: "Mirrors the payment processor. active, trialing, and past_due cover their users with Standard; the rest don't."
+      description: "Mirrors the payment processor. active, trialing, and past_due cover their users with Standard. The rest don't, except that a paid-up subscription canceled mid-period keeps covering until current_period_end; plan says whether it covers now."
 
     Tenant:
       type: object
@@ -5188,11 +5715,11 @@ components:
         current_period_start: { type: [string, "null"], format: date-time }
         current_period_end: { type: [string, "null"], format: date-time }
         cancel_at_period_end: { type: boolean }
-        member_scope: { $ref: "#/components/schemas/EntitlementMemberScope", description: "Organization subscriptions only." }
+        member_scope: { $ref: "#/components/schemas/EntitlementMemberScope", description: "Organization subscriptions only. While a canceled subscription still covers until the end of its paid period, it covers only the members it covered when it was canceled; this selection applies again after a resubscribe." }
         member_overrides: { type: [array, "null"], items: { type: string } }
         quantity:
           type: object
-          description: "Users billed. Always 1 for an individual subscription; for an Organization, covered members."
+          description: "Users billed. Always 1 for an individual subscription; for an Organization, covered members (during a canceled subscription's paid-period grace, those still covered)."
           properties:
             current: { type: integer }
             last_synced: { type: [integer, "null"] }
@@ -5341,10 +5868,12 @@ components:
         - user.passkey_removed
         - application.bff_key_added
         - application.bff_key_revoked
+        - signup_block.created
+        - signup_block.deleted
 
     AuditTargetType:
       type: string
-      enum: [user, entitlement, role, role_assignment, application, organization, subscription, tenant, tier_change_request, api_key, webhook, push_credential, device, audit_export, platform_settings]
+      enum: [user, entitlement, role, role_assignment, application, organization, subscription, tenant, tier_change_request, api_key, webhook, push_credential, device, audit_export, platform_settings, signup_block]
 
     PlatformAnnouncement:
       type: object
@@ -5358,8 +5887,8 @@ components:
       type: object
       description: >-
         signup_open and announcement are always present. client_flags needs
-        an authenticated caller; read_only and updated_at need
-        operations.view.
+        an authenticated caller; read_only, block_disposable_email and
+        updated_at need operations.view.
       required: [signup_open, announcement]
       properties:
         signup_open: { type: boolean, description: "false closes POST /auth/signup (403 signup_closed). Invitations still work." }
@@ -5373,6 +5902,7 @@ components:
           description: Remote-configurable client feature flags, flag name to boolean. At most 100.
           additionalProperties: { type: boolean }
         read_only: { type: boolean, description: "true answers every non-GET from a caller without superadmin with 503 service_unavailable and Retry-After: 300. Sign-in, refresh, logout, session revocation, and token issuance stay open." }
+        block_disposable_email: { type: boolean, default: true, description: "true (the default) refuses POST /auth/signup and an email change to an address whose domain is on the disposable email list, unless an allow_domain sign-up block lets it through, with the response a malformed email gets. Domain and email sign-up blocks apply either way, and invitations are never refused. The triage flag (disposable on GET /users/email-domains, GET /users?disposable=) doesn't depend on it." }
         updated_at: { type: string, format: date-time }
 
     PlatformSettingsWrite:
@@ -5380,6 +5910,7 @@ components:
       properties:
         signup_open: { type: boolean }
         read_only: { type: boolean }
+        block_disposable_email: { type: boolean }
         client_flags:
           type: object
           description: "Merged one level deep: each flag sent replaces that flag, and a flag sent as null is removed. Names match ^[a-z][a-z0-9_]{0,63}$; at most 100 after the merge."
@@ -5498,7 +6029,7 @@ components:
             expired: { type: integer }
             revoked: { type: integer }
         subscriptions:
-          description: "Covering subscriptions (active, trialing, or past_due) by subscriber type. null when tenant_id is set."
+          description: "Covering subscriptions (active, trialing, or past_due, or canceled with paid time left) by subscriber type. null when tenant_id is set."
           oneOf:
             - type: "null"
             - type: object
@@ -5599,6 +6130,8 @@ components:
         - profile.updated
         - organization.member_added
         - organization.member_removed
+        - organization.member_role_changed
+        - organization.updated
         - application.review_status_changed
         - device.registered
         - device.deactivated
@@ -5638,7 +6171,28 @@ components:
         created_at: { type: string, format: date-time }
         application_id: { type: [string, "null"] }
         test_mode: { type: boolean }
-        data: { type: object }
+        data: { type: object, description: "The event's payload; its shape depends on type (the webhooks reference lists each). organization.member_* events carry OrganizationMemberEventData, and organization.updated carries OrganizationUpdatedEventData." }
+
+    OrganizationMemberEventData:
+      type: object
+      description: "data of organization.member_added, organization.member_removed, and organization.member_role_changed. An app-scoped subscription receives these for every Organization related to its Application when the event fires (an active, non-suspended, non-deleted member is allowed into it), including events about members who aren't its users, and whenever the member has an active access path to it."
+      required: [organization_id, user_id, role]
+      properties:
+        organization_id: { type: string }
+        user_id: { type: string }
+        role: { $ref: "#/components/schemas/OrganizationMemberRole" }
+        previous_role: { $ref: "#/components/schemas/OrganizationMemberRole", description: "organization.member_role_changed only: the role before the change" }
+        reason: { type: string, enum: [removed, left, erased], description: "organization.member_removed only: removed by an org admin, organizations.manage, or SCIM deprovisioning; left (the member themselves); or erased (the User's right-to-erasure completed). A declined or withdrawn invitation fires nothing." }
+
+    OrganizationUpdatedEventData:
+      type: object
+      description: "data of organization.updated: a rename, a suspension, or a reactivation. Fires only when name or status actually changed."
+      required: [organization_id, name, status, changed_fields]
+      properties:
+        organization_id: { type: string }
+        name: { type: string, description: "The name after the change" }
+        status: { type: string, enum: [active, suspended], description: "The status after the change" }
+        changed_fields: { type: array, items: { type: string, enum: [name, status] } }
 
     Webhook:
       type: object
@@ -5713,8 +6267,8 @@ components:
         team_id: { type: string, minLength: 10, maxLength: 10, description: "apns" }
         key_id: { type: string, minLength: 10, maxLength: 10, description: "apns" }
         topic: { type: string, maxLength: 255, description: "apns: the app's bundle id" }
-        private_key: { type: string, writeOnly: true, description: "apns: the .p8 file's contents (PEM PKCS#8, P-256). Write-only." }
-        service_account: { type: object, writeOnly: true, description: "fcm: the service-account JSON key (type, project_id, private_key, client_email). Write-only." }
+        private_key: { type: string, maxLength: 16384, writeOnly: true, description: "apns: the .p8 file's contents (PEM PKCS#8, P-256), at most 16 KB. Write-only." }
+        service_account: { type: object, writeOnly: true, description: "fcm: the service-account JSON key (type, project_id, private_key, client_email), at most 16 KB as sent, with project_id and client_email at most 255 characters each. Write-only." }
         subject: { type: string, maxLength: 255, description: "web_push: a mailto: or https: contact URI (RFC 8292)" }
 
     PushCredentialUpdate:
@@ -5723,8 +6277,8 @@ components:
         team_id: { type: string, minLength: 10, maxLength: 10 }
         key_id: { type: string, minLength: 10, maxLength: 10 }
         topic: { type: string, maxLength: 255 }
-        private_key: { type: string, writeOnly: true }
-        service_account: { type: object, writeOnly: true }
+        private_key: { type: string, maxLength: 16384, writeOnly: true }
+        service_account: { type: object, writeOnly: true, description: "At most 16 KB as sent; project_id and client_email at most 255 characters each." }
         subject: { type: string, maxLength: 255 }
         status: { type: string, enum: [active], description: "Only failed → active." }
 
@@ -5748,6 +6302,64 @@ components:
         last_used_at: { type: [string, "null"], format: date-time }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+
+    SignupBlockKind:
+      type: string
+      description: "domain and email block; allow_domain lets a domain on the disposable email list through (never past a block)."
+      enum: [domain, email, allow_domain]
+
+    SignupBlock:
+      type: object
+      required: [id, kind, value, reason, expires_at, created_by, created_at, hits, last_hit_at, test_mode]
+      properties:
+        id: { type: string, description: "sbk_…" }
+        kind: { $ref: "#/components/schemas/SignupBlockKind" }
+        value: { type: string, description: "Normalised: a domain in its lowercase ASCII (xn--) form; an email as lowercase local part @ that domain." }
+        reason: { type: [string, "null"] }
+        expires_at: { type: [string, "null"], format: date-time, description: "null: never expires. Once passed, the block no longer matches; it stays listed until deleted." }
+        created_by: { $ref: "#/components/schemas/Actor" }
+        created_at: { type: string, format: date-time }
+        hits: { type: integer, minimum: 0, description: "Sign-up and email-change attempts this block refused, retries included. Always 0 for allow_domain." }
+        last_hit_at: { type: [string, "null"], format: date-time }
+        test_mode: { type: boolean }
+
+    SignupBlockCreate:
+      type: object
+      required: [kind, value]
+      additionalProperties: false
+      properties:
+        kind: { $ref: "#/components/schemas/SignupBlockKind" }
+        value: { type: string, minLength: 1, maxLength: 255, description: "A domain (at least two labels, Unicode or xn--) for domain and allow_domain, or a whole email address for email." }
+        reason: { type: [string, "null"], maxLength: 2000, description: "Blank is stored as null." }
+        expires_at: { type: string, format: date-time, description: "In the future. Omit for a block that never expires." }
+        confirm_shared_provider: { type: boolean, default: false, description: "Required true to block a well-known shared email provider's domain." }
+
+    SignupBlockPage:
+      allOf:
+        - $ref: "#/components/schemas/PageEnvelope"
+        - type: object
+          properties:
+            data: { type: array, items: { $ref: "#/components/schemas/SignupBlock" } }
+
+    DisposableRefusal:
+      type: object
+      required: [email_domain, disposable_sources, allowed, hits, last_hit_at]
+      properties:
+        email_domain: { type: string, description: "The refused domain, normalised as email_domain is on GET /users/email-domains." }
+        disposable_sources:
+          type: array
+          description: "The lists that name it now; empty if a list refresh has since dropped it."
+          items: { type: string, enum: [disposable-email-domains, fakefilter] }
+        allowed: { type: boolean, description: "true when the mode now has a live allow_domain entry for it, so it's no longer refused." }
+        hits: { type: integer, minimum: 1, description: "Refused attempts, retries included." }
+        last_hit_at: { type: string, format: date-time }
+
+    DisposableRefusalPage:
+      allOf:
+        - $ref: "#/components/schemas/PageEnvelope"
+        - type: object
+          properties:
+            data: { type: array, items: { $ref: "#/components/schemas/DisposableRefusal" } }
 
     BFFKey:
       type: object
